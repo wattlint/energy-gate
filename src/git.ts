@@ -21,16 +21,16 @@ export async function resolveCommit(ref: string): Promise<string> {
   return git('rev-parse', 'FETCH_HEAD')
 }
 
-/** Run `action` with another commit checked out, then return to the original one. */
-export async function atCommit<T>(
+/** Run `action` with a second checkout of the repository, at the given commit. */
+export async function withCheckout<T>(
   sha: string,
+  dir: string,
   action: () => Promise<T>
 ): Promise<T> {
-  const head = await git('rev-parse', 'HEAD')
-  await git('checkout', '--detach', sha)
+  await git('worktree', 'add', '--force', '--detach', dir, sha)
   try {
     return await action()
   } finally {
-    await git('checkout', '--detach', head)
+    await git('worktree', 'remove', '--force', dir)
   }
 }

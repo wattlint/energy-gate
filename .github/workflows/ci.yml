@@ -40,8 +40,8 @@ jobs:
       # The "benchmark" takes 0.5 s on the base commit and 0.8 s on the PR.
       BUILD: >-
         if [ "$(git rev-parse HEAD)" = "${{ github.event.pull_request.base.sha }}" ];
-        then echo 0.5; else echo 0.8; fi > "$RUNNER_TEMP/seconds"
-      BENCHMARK: sleep "$(cat "$RUNNER_TEMP/seconds")"
+        then echo 0.5; else echo 0.8; fi > "$GITHUB_WORKSPACE/seconds"
+      BENCHMARK: sleep "$(cat "$GITHUB_WORKSPACE/seconds")"
     steps:
       - uses: actions/checkout@v4
 
@@ -67,7 +67,7 @@ jobs:
           grid-intensity: '400'
           fail-on-regression: 'false'
 
-      - name: Measure again with the cached baseline
+      - name: Measure with a threshold above the change
         id: second
         uses: ./
         with:
@@ -75,6 +75,7 @@ jobs:
           benchmark-command: ${{ env.BENCHMARK }}
           sampler-path: ${{ runner.temp }}/sampler
           domains: pkg
+          iterations: '4'
           threshold-pct: '200'
 
       - name: Check the results
@@ -85,30 +86,59 @@ jobs:
         run: |
           echo "$FIRST" "$SECOND"
           test "$(git rev-parse HEAD)" = "$HEAD"
+          test "$(git worktree list | wc -l)" -eq 1
           # 0.8 s is 60% more than 0.5 s
           jq -en --argjson a "$FIRST" --argjson b "$SECOND" '
             ($a["energy-delta-pct"] | tonumber | . > 45 and . < 75)
+            and $a.metric == "energy"
+            and $a.verdict == "regression"
             and $a["regression-detected"] == "true"
             and $b["regression-detected"] == "false"
-            and $a["baseline-joules"] == $b["baseline-joules"]
             # 5 J at 400 gCO2eq/kWh are 0.00056 g
             and ($a["baseline-gco2eq"] | tonumber | . > 0.0005 and . < 0.0007)
             and $b["baseline-gco2eq"] == null'
 
-      # Without sampler-path the released binary is used. It has to stop here,
-      # because this runner has no real energy counters.
-      - name: Download the released watt-sampler
-        id: released
+  # Uses the released watt-sampler on GitHub-hosted runners, which have no energy counters.
+  hosted-runner:
+    if: github.event_name == 'pull_request'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Three times the work on the PR
+      BUILD: >-
+        if [ "$(git rev-parse HEAD)" = "${{ github.event.pull_request.base.sha }}" ];
+        then echo 100000; else echo 300000; fi > steps
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate on CPU time
+        id: cpu
+        uses: ./
+        with:
+          build-command: ${{ env.BUILD }}
+          benchmark-command: n=$(cat steps); while [ $n -gt 0 ]; do n=$((n-1)); done
+          domains: none
+          iterations: '5'
+          fail-on-regression: 'false'
+          github-token: ''
+
+      - name: Energy cannot be measured here
+        id: energy
         continue-on-error: true
         uses: ./
         with:
           benchmark-command: 'true'
-          domains: pkg
           github-token: ''
 
-      - name: Check the released watt-sampler
+      - name: Check the results
+        env:
+          CPU: ${{ toJSON(steps.cpu.outputs) }}
         run: |
-          test "${{ steps.released.outcome }}" = failure
-          sampler=$(find "$RUNNER_TOOL_CACHE/watt-sampler" -type f -name watt-sampler)
-          "$sampler" --version
-          "$sampler" --sysfs-root /dev/shm/sys run --domains pkg -- sleep 0.3 | jq -e .summary.valid
+          echo "$CPU"
+          test "${{ steps.energy.outcome }}" = failure
+          jq -en --argjson r "$CPU" '
+            $r.metric == "cpu_time" and $r.verdict == "regression"
+            and ($r["delta-pct"] | tonumber | . > 100)
+            and $r["baseline-joules"] == null'

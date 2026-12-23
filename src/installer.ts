@@ -4,7 +4,7 @@ import * as fs from 'fs'
 import * as crypto from 'crypto'
 import * as path from 'path'
 
-const BINARY_VERSION = '0.1.0'
+const BINARY_VERSION = '0.2.0'
 // Checksums from the watt-sampler release. Update them together with BINARY_VERSION.
 const SHA256: Partial<Record<string, string>> = {
   'linux-amd64':
@@ -14,10 +14,8 @@ const SHA256: Partial<Record<string, string>> = {
 }
 
 export async function installWattSampler(): Promise<string> {
-  if (process.platform !== 'linux') {
-    throw new Error('Energy can only be measured on Linux runners.')
-  }
-  const arch = process.arch === 'arm64' ? 'linux-arm64' : 'linux-amd64'
+  const system = process.platform === 'darwin' ? 'macos' : process.platform
+  const arch = `${system}-${process.arch === 'x64' ? 'amd64' : process.arch}`
   const expectedHash = SHA256[arch]
   if (!expectedHash) {
     throw new Error(
