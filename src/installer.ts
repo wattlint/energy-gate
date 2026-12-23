@@ -8,9 +8,11 @@ const BINARY_VERSION = '0.2.0'
 // Checksums from the watt-sampler release. Update them together with BINARY_VERSION.
 const SHA256: Partial<Record<string, string>> = {
   'linux-amd64':
-    '36474a53a3553a7745f3c79ecb30559c15819d6ef8965feec9adce4d3779f0e5',
+    '4a194263c5464b560fb1e72a0ea5154fec36ed03f33533a892e9873214d080ed',
   'linux-arm64':
-    '0cc46cfc5ebd06b77281901c5d4aa6c77a52f2b28ed14c5052314ef9ad2a1022'
+    '52a77073ab12184f86a20285f6ee6d67d64de6fbe6ffe1db8bf304984b24f7eb',
+  'macos-arm64':
+    '4d8c2b0fe637ac5fc8657520c5893d3e371ce729913bd4b914be19327bb2d514'
 }
 
 export async function installWattSampler(): Promise<string> {
