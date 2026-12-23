@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+      - name: Check that the committed bundle is up to date
+        run: git diff --exit-code --stat -- dist
+
+  # Runs the action itself. GitHub-hosted runners have no energy counters, so
+  # watt-sampler reads a simulated one that advances at 10 W.
+  end-to-end:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      # The "benchmark" takes 0.5 s on the base commit and 0.8 s on the PR.
+      BUILD: >-
+        if [ "$(git rev-parse HEAD)" = "${{ github.event.pull_request.base.sha }}" ];
+        then echo 0.5; else echo 0.8; fi > "$RUNNER_TEMP/seconds"
+      BENCHMARK: sleep "$(cat "$RUNNER_TEMP/seconds")"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build watt-sampler
+        run: cargo install --locked --git https://github.com/wattlint/watt-sampler --root "$RUNNER_TEMP"
+
+      - name: Simulate an energy counter
+        run: |
+          python3 __tests__/fake_rapl.py "$RUNNER_TEMP/sys" > /dev/null 2>&1 &
+          printf '#!/bin/sh\nexec "%s/bin/watt-sampler" --sysfs-root "%s/sys" "$@"\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" > "$RUNNER_TEMP/sampler"
+          chmod +x "$RUNNER_TEMP/sampler"
+
+      - name: Measure a regression
+        id: first
+        uses: ./
+        with:
+          build-command: ${{ env.BUILD }}
+          benchmark-command: ${{ env.BENCHMARK }}
+          sampler-path: ${{ runner.temp }}/sampler
+          domains: pkg
+          fail-on-regression: 'false'
+
+      - name: Measure again with the cached baseline
+        id: second
+        uses: ./
+        with:
+          build-command: ${{ env.BUILD }}
+          benchmark-command: ${{ env.BENCHMARK }}
+          sampler-path: ${{ runner.temp }}/sampler
+          domains: pkg
+          threshold-pct: '200'
+
+      - name: Check the results
+        env:
+          FIRST: ${{ toJSON(steps.first.outputs) }}
+          SECOND: ${{ toJSON(steps.second.outputs) }}
+          HEAD: ${{ github.sha }}
+        run: |
+          echo "$FIRST" "$SECOND"
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          # 0.8 s is 60% more than 0.5 s
+          jq -en --argjson a "$FIRST" --argjson b "$SECOND" '
+            ($a["energy-delta-pct"] | tonumber | . > 45 and . < 75)
+            and $a["regression-detected"] == "true"
+            and $b["regression-detected"] == "false"
+            and $a["baseline-joules"] == $b["baseline-joules"]'
+
+      # Without sampler-path the released binary is used. It has to stop here,
+      # because this runner has no real energy counters.
+      - name: Download the released watt-sampler
+        id: released
+        continue-on-error: true
+        uses: ./
+        with:
+          benchmark-command: 'true'
+          domains: pkg
+          github-token: ''
+
+      - name: Check the released watt-sampler
+        run: |
+          test "${{ steps.released.outcome }}" = failure
+          sampler=$(find "$RUNNER_TOOL_CACHE/watt-sampler" -type f -name watt-sampler)
+          "$sampler" --version
+          "$sampler" --sysfs-root "$RUNNER_TEMP/sys" run --domains pkg -- sleep 0.3 | jq -e .summary.valid

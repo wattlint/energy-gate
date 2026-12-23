@@ -1,0 +1,28 @@
+{
+  "name": "@wattlint/energy-gate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GitHub Action that fails a pull request when it uses more energy",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "ncc build src/index.ts -o dist --minify --license LICENSES.txt",
+    "test": "vitest run",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@actions/core": "^1.11.1",
+    "@actions/cache": "^4.1.0",
+    "@actions/exec": "^1.1.1",
+    "@actions/tool-cache": "^2.0.1",
+    "@actions/github": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@vercel/ncc": "^0.38.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.2.4"
+  },
+  "packageManager": "pnpm@9.15.4",
+  "license": "MIT",
+  "repository": "github:wattlint/energy-gate"
+}

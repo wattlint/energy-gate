@@ -1,0 +1,48 @@
+name: 'WattLint Energy Gate'
+description: 'Measure the energy a benchmark uses on a pull request and fail if it went up'
+branding:
+  icon: 'zap'
+  color: 'yellow'
+inputs:
+  benchmark-command:
+    description: 'Command to run your benchmark. Must be deterministic.'
+    required: true
+  build-command:
+    description: 'Command that builds the benchmark. Runs, unmeasured, for the baseline commit and for the PR.'
+    required: false
+  threshold-pct:
+    description: 'Fail PR if energy increases by more than this % vs baseline'
+    default: '10'
+  iterations:
+    description: 'Measurement iterations (minimum 5 for statistical validity)'
+    default: '7'
+  warmup:
+    description: 'Unmeasured runs before the measurement iterations'
+    default: '2'
+  domains:
+    description: 'Domains to measure: pkg, pp0, dram, psys, gpu (comma-separated)'
+    default: 'pkg,gpu'
+  pin-cpu:
+    description: 'Pin the benchmark to one CPU for less noise. Set to false for multi-threaded benchmarks.'
+    default: 'true'
+  sampler-path:
+    description: 'Path of a watt-sampler binary on the runner. Downloads the released one if not set.'
+    required: false
+  github-token:
+    description: 'Token used to comment on the PR. Needs the pull-requests: write permission.'
+    default: ${{ github.token }}
+  fail-on-regression:
+    description: 'Block PR merge on energy regression (default: true)'
+    default: 'true'
+outputs:
+  energy-delta-pct:
+    description: 'Signed percentage change vs baseline (negative = improvement)'
+  regression-detected:
+    description: '"true" if energy regressed beyond threshold'
+  baseline-joules:
+    description: 'Baseline median total joules'
+  current-joules:
+    description: 'Current median total joules'
+runs:
+  using: 'node24'
+  main: 'dist/index.js'
