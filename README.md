@@ -63,12 +63,18 @@ The pull request gets a comment like this:
 | `domains` | `pkg,gpu` | `pkg`, `pp0`, `dram`, `psys`, `gpu` |
 | `pin-cpu` | `true` | Runs the benchmark on one CPU for less noise. Set it to `false` for multi-threaded benchmarks |
 | `fail-on-regression` | `true` | Set it to `false` to only warn |
+| `grid-intensity` | | Carbon intensity of your electricity in gCO2eq/kWh. If set, the comment also shows emissions |
 | `sampler-path` | | A `watt-sampler` binary to use instead of the released one |
 | `github-token` | the job's token | Used for the comment |
 
 ## Outputs
 
-`energy-delta-pct`, `regression-detected`, `baseline-joules`, `current-joules`
+`energy-delta-pct`, `regression-detected`, `baseline-joules`, `current-joules`, and with
+`grid-intensity` also `baseline-gco2eq`, `current-gco2eq`.
+
+The emissions cover the measured electricity only. For a full
+[SCI](https://sci.greensoftware.foundation/) score, which includes the emissions of making the
+machine, use `watt-sampler carbon`.
 
 ## Preparing the runner
 

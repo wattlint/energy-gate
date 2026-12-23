@@ -25,6 +25,9 @@ inputs:
   pin-cpu:
     description: 'Pin the benchmark to one CPU for less noise. Set to false for multi-threaded benchmarks.'
     default: 'true'
+  grid-intensity:
+    description: 'Carbon intensity of the electricity in gCO2eq/kWh. If set, the comment and the outputs include emissions.'
+    required: false
   sampler-path:
     description: 'Path of a watt-sampler binary on the runner. Downloads the released one if not set.'
     required: false
@@ -43,6 +46,10 @@ outputs:
     description: 'Baseline median total joules'
   current-joules:
     description: 'Current median total joules'
+  baseline-gco2eq:
+    description: 'Emissions of the baseline in gCO2eq (only with grid-intensity)'
+  current-gco2eq:
+    description: 'Emissions of this run in gCO2eq (only with grid-intensity)'
 runs:
   using: 'node24'
   main: 'dist/index.js'

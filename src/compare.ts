@@ -1,11 +1,17 @@
 import { MeasurementResult } from './baseline'
 
-export function parseThreshold(input: string): number {
+/** Parse an input that must be a number of 0 or more. */
+export function parseNumber(name: string, input: string): number {
   const value = Number(input)
   if (input.trim() === '' || !Number.isFinite(value) || value < 0) {
-    throw new Error(`threshold-pct must be a number of 0 or more, got "${input}"`)
+    throw new Error(`${name} must be a number of 0 or more, got "${input}"`)
   }
   return value
+}
+
+/** Emissions of the electricity in gCO2eq, for a grid intensity in gCO2eq/kWh. */
+export function emissions(joules: number, gridIntensity: number): number {
+  return (joules / 3_600_000) * gridIntensity
 }
 
 /** Change of total energy in percent. Throws if the runs cannot be compared. */

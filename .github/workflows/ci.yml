@@ -50,9 +50,10 @@ jobs:
 
       - name: Simulate an energy counter
         run: |
-          python3 __tests__/fake_rapl.py "$RUNNER_TEMP/sys" > /dev/null 2>&1 &
-          printf '#!/bin/sh\nexec "%s/bin/watt-sampler" --sysfs-root "%s/sys" "$@"\n' \
-            "$RUNNER_TEMP" "$RUNNER_TEMP" > "$RUNNER_TEMP/sampler"
+          # In memory, because a stalled disk would stop the counter.
+          python3 __tests__/fake_rapl.py /dev/shm/sys > /dev/null 2>&1 &
+          printf '#!/bin/sh\nexec "%s/bin/watt-sampler" --sysfs-root /dev/shm/sys "$@"\n' \
+            "$RUNNER_TEMP" > "$RUNNER_TEMP/sampler"
           chmod +x "$RUNNER_TEMP/sampler"
 
       - name: Measure a regression
@@ -63,6 +64,7 @@ jobs:
           benchmark-command: ${{ env.BENCHMARK }}
           sampler-path: ${{ runner.temp }}/sampler
           domains: pkg
+          grid-intensity: '400'
           fail-on-regression: 'false'
 
       - name: Measure again with the cached baseline
@@ -88,7 +90,10 @@ jobs:
             ($a["energy-delta-pct"] | tonumber | . > 45 and . < 75)
             and $a["regression-detected"] == "true"
             and $b["regression-detected"] == "false"
-            and $a["baseline-joules"] == $b["baseline-joules"]'
+            and $a["baseline-joules"] == $b["baseline-joules"]
+            # 5 J at 400 gCO2eq/kWh are 0.00056 g
+            and ($a["baseline-gco2eq"] | tonumber | . > 0.0005 and . < 0.0007)
+            and $b["baseline-gco2eq"] == null'
 
       # Without sampler-path the released binary is used. It has to stop here,
       # because this runner has no real energy counters.
@@ -106,4 +111,4 @@ jobs:
           test "${{ steps.released.outcome }}" = failure
           sampler=$(find "$RUNNER_TOOL_CACHE/watt-sampler" -type f -name watt-sampler)
           "$sampler" --version
-          "$sampler" --sysfs-root "$RUNNER_TEMP/sys" run --domains pkg -- sleep 0.3 | jq -e .summary.valid
+          "$sampler" --sysfs-root /dev/shm/sys run --domains pkg -- sleep 0.3 | jq -e .summary.valid
