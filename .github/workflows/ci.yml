@@ -50,9 +50,10 @@ jobs:
 
       - name: Simulate an energy counter
         run: |
-          python3 __tests__/fake_rapl.py "$RUNNER_TEMP/sys" > /dev/null 2>&1 &
-          printf '#!/bin/sh\nexec "%s/bin/watt-sampler" --sysfs-root "%s/sys" "$@"\n' \
-            "$RUNNER_TEMP" "$RUNNER_TEMP" > "$RUNNER_TEMP/sampler"
+          # In memory, because a stalled disk would stop the counter.
+          python3 __tests__/fake_rapl.py /dev/shm/sys > /dev/null 2>&1 &
+          printf '#!/bin/sh\nexec "%s/bin/watt-sampler" --sysfs-root /dev/shm/sys "$@"\n' \
+            "$RUNNER_TEMP" > "$RUNNER_TEMP/sampler"
           chmod +x "$RUNNER_TEMP/sampler"
 
       - name: Measure a regression
@@ -110,4 +111,4 @@ jobs:
           test "${{ steps.released.outcome }}" = failure
           sampler=$(find "$RUNNER_TOOL_CACHE/watt-sampler" -type f -name watt-sampler)
           "$sampler" --version
-          "$sampler" --sysfs-root "$RUNNER_TEMP/sys" run --domains pkg -- sleep 0.3 | jq -e .summary.valid
+          "$sampler" --sysfs-root /dev/shm/sys run --domains pkg -- sleep 0.3 | jq -e .summary.valid
