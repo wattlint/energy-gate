@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BaselineConfig, cacheKey, MeasurementResult } from '../src/baseline'
-import { compare, median, parseThreshold } from '../src/compare'
+import { compare, emissions, median, parseNumber } from '../src/compare'
 import { buildPRComment } from '../src/reporter'
 import { samplerArgs } from '../src/runner'
 
@@ -50,11 +50,11 @@ function result(pkg: number[], options: { gpu?: number; valid?: boolean } = {}):
   }
 }
 
-describe('parseThreshold', () => {
+describe('parseNumber', () => {
   it('rejects values that would make the gate always pass', () => {
-    expect(parseThreshold('7.5')).toBe(7.5)
+    expect(parseNumber('threshold-pct', '7.5')).toBe(7.5)
     for (const bad of ['10%', 'abc', '', '-1']) {
-      expect(() => parseThreshold(bad)).toThrow('threshold-pct')
+      expect(() => parseNumber('threshold-pct', bad)).toThrow('threshold-pct')
     }
   })
 })
@@ -114,11 +114,16 @@ describe('samplerArgs', () => {
 })
 
 describe('buildPRComment', () => {
-  const comment = (before: MeasurementResult, after: MeasurementResult) =>
+  const comment = (
+    before: MeasurementResult,
+    after: MeasurementResult,
+    gridIntensity: number | null = null
+  ) =>
     buildPRComment(before, after, {
       baseName: 'main',
       thresholdPct: 10,
-      deltaPct: compare(before, after)
+      deltaPct: compare(before, after),
+      gridIntensity
     })
 
   it('shows CPU, GPU and total energy separately', () => {
@@ -135,6 +140,15 @@ describe('buildPRComment', () => {
     expect(body).not.toContain('| GPU |')
     expect(body).toContain('WITHIN THRESHOLD')
     expect(body).not.toContain('not reliable')
+  })
+
+  it('shows emissions only if the grid intensity is known', () => {
+    // 36 J are 0.00001 kWh
+    expect(emissions(36, 400)).toBeCloseTo(0.004, 12)
+    expect(comment(result([36]), result([72]), 400)).toContain(
+      '4.000 mg → 8.000 mg CO2eq per run at 400 gCO2eq/kWh'
+    )
+    expect(comment(result([36]), result([72]))).not.toContain('CO2eq')
   })
 
   it('says when a measurement was too noisy', () => {

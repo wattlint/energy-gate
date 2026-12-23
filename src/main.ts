@@ -7,7 +7,7 @@ import {
   MeasurementResult,
   saveBaseline
 } from './baseline'
-import { compare, parseThreshold } from './compare'
+import { compare, emissions, parseNumber } from './compare'
 import { atCommit, resolveCommit } from './git'
 import { runBuild, runWattSampler } from './runner'
 import { buildPRComment, MARKER } from './reporter'
@@ -23,7 +23,14 @@ export async function run(): Promise<void> {
 async function gate(): Promise<void> {
   const benchmarkCommand = core.getInput('benchmark-command', { required: true })
   const buildCommand = core.getInput('build-command')
-  const thresholdPct = parseThreshold(core.getInput('threshold-pct') || '10')
+  const thresholdPct = parseNumber(
+    'threshold-pct',
+    core.getInput('threshold-pct') || '10'
+  )
+  const gridInput = core.getInput('grid-intensity')
+  const gridIntensity = gridInput
+    ? parseNumber('grid-intensity', gridInput)
+    : null
   const iterations = core.getInput('iterations') || '7'
   const warmup = core.getInput('warmup') || '2'
   const domains = core.getInput('domains') || 'pkg,gpu'
@@ -80,7 +87,8 @@ async function gate(): Promise<void> {
     const body = buildPRComment(baseline, current, {
       baseName,
       thresholdPct,
-      deltaPct
+      deltaPct,
+      gridIntensity
     })
     await commentOnPR(githubToken, pullRequest.number, body)
   }
@@ -95,6 +103,12 @@ async function gate(): Promise<void> {
     'current-joules',
     current.summary.median_total_joules.toFixed(2)
   )
+  if (gridIntensity !== null) {
+    for (const [name, result] of [['baseline', baseline], ['current', current]] as const) {
+      const grams = emissions(result.summary.median_total_joules, gridIntensity)
+      core.setOutput(`${name}-gco2eq`, grams.toFixed(9))
+    }
+  }
 
   if (regressionDetected) {
     const message = `Energy use rose by ${deltaPct.toFixed(1)}% compared to ${baseName} (threshold: ${thresholdPct}%)`

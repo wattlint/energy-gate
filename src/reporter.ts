@@ -1,5 +1,5 @@
 import { MeasurementResult } from './baseline'
-import { median, percentChange } from './compare'
+import { emissions, median, percentChange } from './compare'
 
 export const MARKER = '<!-- wattlint-report -->'
 
@@ -7,6 +7,8 @@ export interface ReporterConfig {
   baseName: string
   thresholdPct: number
   deltaPct: number
+  /** gCO2eq/kWh, or null to leave emissions out. */
+  gridIntensity: number | null
 }
 
 type Measurement = MeasurementResult['measurements'][number]
@@ -59,6 +61,14 @@ ${rows.join('\n')}
 
 **Threshold:** ${thresholdPct}% · **Status:** ${status}
 `
+
+  const { gridIntensity } = config
+  if (gridIntensity !== null) {
+    const [before, after] = [baseline, current].map((r) =>
+      (emissions(r.summary.median_total_joules, gridIntensity) * 1000).toFixed(3)
+    )
+    body += `\n**Emissions of the measured electricity:** ${before} mg → ${after} mg CO2eq per run at ${gridIntensity} gCO2eq/kWh\n`
+  }
 
   if (!baseline.summary.valid || !current.summary.valid) {
     body += `\n> ⚠️ This result is not reliable: noise was ${baseline.summary.noise_pct.toFixed(1)}% for the baseline and ${current.summary.noise_pct.toFixed(1)}% for this PR (limit: 15%).\n`
