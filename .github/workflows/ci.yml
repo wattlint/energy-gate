@@ -15,9 +15,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -43,7 +43,7 @@ jobs:
         then echo 0.5; else echo 0.8; fi > "$GITHUB_WORKSPACE/seconds"
       BENCHMARK: sleep "$(cat "$GITHUB_WORKSPACE/seconds")"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build watt-sampler
         run: cargo install --locked --git https://github.com/wattlint/watt-sampler --root "$RUNNER_TEMP"
@@ -111,7 +111,7 @@ jobs:
         if [ "$(git rev-parse HEAD)" = "${{ github.event.pull_request.base.sha }}" ];
         then echo 100000; else echo 300000; fi > steps
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Gate on CPU time
         id: cpu

@@ -31,8 +31,8 @@ jobs:
   energy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: wattlint/energy-gate@v0.2.0
+      - uses: actions/checkout@v7
+      - uses: wattlint/energy-gate@v0.2.1
         with:
           build-command: cargo build --release
           benchmark-command: ./target/release/benchmark
