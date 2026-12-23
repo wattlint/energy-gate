@@ -1,54 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { BaselineConfig, cacheKey, MeasurementResult } from '../src/baseline'
-import { compare, emissions, median, parseNumber } from '../src/compare'
-import { buildPRComment } from '../src/reporter'
-import { samplerArgs } from '../src/runner'
-
-function result(pkg: number[], options: { gpu?: number; valid?: boolean } = {}): MeasurementResult {
-  const { gpu = null, valid = true } = options
-  const measurements = pkg.map((joules, i) => ({
-    iteration: i + 1,
-    duration_s: i + 1,
-    energy: {
-      pkg_joules: joules,
-      pp0_joules: null,
-      dram_joules: null,
-      psys_joules: null,
-      gpu_joules: gpu,
-      total_joules: joules + (gpu ?? 0)
-    },
-    power: { pkg_avg_watts: 10, gpu_avg_watts: null }
-  }))
-  return {
-    schema_version: '1',
-    timestamp_utc: '2026-01-01T00:00:00Z',
-    host: {
-      cpu_vendor: 'GenuineIntel',
-      cpu_model: 'Test CPU',
-      cpu_tdp_watts: 100,
-      cpu_sockets: 1,
-      rapl_method: 'powercap',
-      gpu: []
-    },
-    benchmark: {
-      command: 'bench',
-      iterations_requested: pkg.length,
-      warmup_iters: 2,
-      domains_measured: gpu === null ? ['pkg'] : ['pkg', 'gpu']
-    },
-    measurements,
-    summary: {
-      median_total_joules: median(measurements.map((m) => m.energy.total_joules)) ?? 0,
-      p5_total_joules: 0,
-      p95_total_joules: 0,
-      median_pkg_watts: 10,
-      ees: null,
-      noise_pct: valid ? 1 : 40,
-      valid,
-      warnings: []
-    }
-  }
-}
+import { buildPRComment, emissions, MARKER, parseNumber } from '../src/reporter'
+import { compareArgs, Comparison, Measurement, SamplerConfig } from '../src/sampler'
 
 describe('parseNumber', () => {
   it('rejects values that would make the gate always pass', () => {
@@ -59,99 +11,125 @@ describe('parseNumber', () => {
   })
 })
 
-describe('compare', () => {
-  it('returns the change of the median in percent', () => {
-    expect(compare(result([100, 100, 100]), result([125, 125, 125]))).toBe(25)
-  })
-
-  it('refuses runs without energy or with different domains', () => {
-    expect(() => compare(result([0]), result([0]))).toThrow('no energy reading')
-    expect(() => compare(result([1]), result([1], { gpu: 5 }))).toThrow('cannot be compared')
-  })
-
-  it('averages the middle values of an even count', () => {
-    expect(median([4, 1, 3, 2])).toBe(2.5)
-  })
-})
-
-describe('cacheKey', () => {
-  const config: BaselineConfig = {
-    repoFullName: 'o/r',
-    baseSha: 'a',
-    benchmarkCommand: 'bench',
-    buildCommand: 'make',
-    iterations: '7',
-    warmup: '2',
-    domains: 'pkg',
-    pinCpu: true
-  }
-
-  it('changes with the base commit, the settings and the CPU', () => {
-    const key = cacheKey(config, 'cpu')
-    expect(cacheKey({ ...config }, 'cpu')).toBe(key)
-    expect(cacheKey({ ...config, baseSha: 'b' }, 'cpu')).not.toBe(key)
-    expect(cacheKey({ ...config, domains: 'pkg,gpu' }, 'cpu')).not.toBe(key)
-    expect(cacheKey({ ...config, buildCommand: '' }, 'cpu')).not.toBe(key)
-    expect(cacheKey(config, 'other')).not.toBe(key)
-  })
-})
-
-describe('samplerArgs', () => {
-  const config = {
+describe('compareArgs', () => {
+  const config: SamplerConfig = {
     binaryPath: 'watt-sampler',
-    benchmarkCommand: `./bench --name "two words" | cat`,
+    benchmarkCommand: `./bench --name "two words" | grep 'a b'`,
+    baselineDir: '/tmp/base dir',
+    currentDir: '/work',
     iterations: '5',
     warmup: '2',
-    domains: 'pkg',
-    pinCpu: true
+    pause: '0',
+    domains: '',
+    pinCpu: true,
+    threshold: '10',
+    metric: ''
   }
+  const value = (args: string[], name: string): string | undefined =>
+    args.includes(name) ? args[args.indexOf(name) + 1] : undefined
 
-  it('hands the command to a shell unchanged', () => {
-    expect(samplerArgs(config).slice(-2)).toEqual(['-c', config.benchmarkCommand])
-    expect(samplerArgs(config)).not.toContain('--no-affinity')
-    expect(samplerArgs({ ...config, pinCpu: false })).toContain('--no-affinity')
+  it('hands the command to a shell unchanged, in each checkout', () => {
+    const args = compareArgs(config)
+    expect(value(args, '--baseline')).toBe(
+      `'env' 'GITHUB_WORKSPACE=/tmp/base dir' 'bash' '-eo' 'pipefail' '-c' './bench --name "two words" | grep '\\''a b'\\'''`
+    )
+    expect(value(args, '--baseline-dir')).toBe('/tmp/base dir')
+    expect(value(args, '--current')).toContain('GITHUB_WORKSPACE=/work')
+    expect(value(args, '--current-dir')).toBe('/work')
+  })
+
+  it('leaves the defaults to watt-sampler', () => {
+    const args = compareArgs(config)
+    for (const name of ['--domains', '--metric', '--no-affinity']) {
+      expect(args).not.toContain(name)
+    }
+    const other = compareArgs({ ...config, domains: 'none', metric: 'instructions', pinCpu: false })
+    expect(value(other, '--domains')).toBe('none')
+    expect(value(other, '--metric')).toBe('instructions')
+    expect(other).toContain('--no-affinity')
   })
 })
 
 describe('buildPRComment', () => {
-  const comment = (
-    before: MeasurementResult,
-    after: MeasurementResult,
-    gridIntensity: number | null = null
-  ) =>
-    buildPRComment(before, after, {
-      baseName: 'main',
-      thresholdPct: 10,
-      deltaPct: compare(before, after),
-      gridIntensity
-    })
+  const measurement = (joules: number | null, warnings: string[] = []): Measurement => ({
+    schema_version: '1',
+    host: { cpu_model: 'Test CPU', rapl_method: 'powercap', gpu: [] },
+    benchmark: {
+      iterations_requested: 1,
+      warmup_iters: 2,
+      domains_measured: joules === null ? [] : ['pkg']
+    },
+    measurements: [
+      { duration_s: 1, energy: { total_joules: joules }, resources: { user_s: 1, system_s: 0.5 } }
+    ],
+    summary: { noise_pct: 1, valid: true, warnings }
+  })
+  const comparison = (
+    joules: [number, number] | null,
+    changes: Record<string, [delta: number, p: number | null]> = {},
+    warnings: string[] = []
+  ): Comparison => {
+    const metrics = Object.fromEntries(
+      Object.entries(changes).map(([key, [delta_pct, p_value]]) => [
+        key,
+        { baseline: 1, current: 1 + delta_pct / 100, delta_pct, p_value }
+      ])
+    )
+    return {
+      baseline: measurement(joules && joules[0], warnings),
+      current: measurement(joules && joules[1], warnings),
+      diff: {
+        metric: joules ? 'energy' : 'cpu_time',
+        baseline: 1,
+        current: 1.2,
+        delta_pct: 20,
+        p_value: 0.01,
+        verdict: 'regression',
+        regression: true,
+        baseline_joules: joules && joules[0],
+        current_joules: joules && joules[1],
+        metrics
+      }
+    }
+  }
+  const comment = (result: Comparison, gridIntensity: number | null = null): string =>
+    buildPRComment(`${MARKER}\nTABLE\n`, result, 'main', gridIntensity)
 
-  it('shows CPU, GPU and total energy separately', () => {
-    const body = comment(result([100], { gpu: 50 }), result([130], { gpu: 50 }))
-    expect(body).toContain('| CPU package | 100.0 J | 130.0 J | 🔴 +30.0% |')
-    expect(body).toContain('| GPU | 50.0 J | 50.0 J | ✅ +0.0% |')
-    expect(body).toContain('| **Total** | **150.0 J** | **180.0 J** | **🔴 +20.0%** |')
-    expect(body).toContain('REGRESSION DETECTED')
+  it('keeps the marker and the table', () => {
+    const body = comment(comparison([36, 72]))
+    expect(body.startsWith(`${MARKER}\nTABLE\n`)).toBe(true)
+    expect(body).toContain('| 1 | 36.000 J | 72.000 J |')
+    expect(body).not.toContain('warning')
   })
 
-  it('uses the median duration and omits domains that were not measured', () => {
-    const body = comment(result([1, 1, 1]), result([1, 1, 1]))
-    expect(body).toContain('| Duration | 2.00 s | 2.00 s |')
-    expect(body).not.toContain('| GPU |')
-    expect(body).toContain('WITHIN THRESHOLD')
-    expect(body).not.toContain('not reliable')
-  })
-
-  it('shows emissions only if the grid intensity is known', () => {
+  it('shows emissions only if energy and the grid intensity are known', () => {
     // 36 J are 0.00001 kWh
     expect(emissions(36, 400)).toBeCloseTo(0.004, 12)
-    expect(comment(result([36]), result([72]), 400)).toContain(
+    expect(comment(comparison([36, 72]), 400)).toContain(
       '4.000 mg → 8.000 mg CO2eq per run at 400 gCO2eq/kWh'
     )
-    expect(comment(result([36]), result([72]))).not.toContain('CO2eq')
+    expect(comment(comparison([36, 72]))).not.toContain('CO2eq')
+    expect(comment(comparison(null), 400)).not.toContain('CO2eq')
   })
 
-  it('says when a measurement was too noisy', () => {
-    expect(comment(result([1]), result([1], { valid: false }))).toContain('not reliable')
+  it('lists CPU time if energy was not measured', () => {
+    expect(comment(comparison(null))).toContain('| 1 | 1.500 s | 1.500 s |')
+  })
+
+  it('lists each warning once', () => {
+    const body = comment(comparison([1, 2], {}, ['High measurement noise']))
+    expect(body.split('High measurement noise')).toHaveLength(2)
+    expect(body).toContain('1 warning<')
+  })
+
+  it('explains a regression only with changes that are not noise', () => {
+    const explain = (changes: Record<string, [number, number | null]>): string =>
+      comment(comparison([1, 2], changes))
+    expect(explain({ instructions: [30, 0.01] })).toContain('30% more instructions')
+    expect(explain({ instructions: [1, 0.01], busy_cores: [80, 0.01] })).toContain('80% more CPU cores')
+    expect(explain({ instructions: [0, 0.6], duration: [20, 0.01] })).toContain('20% longer without')
+    // Without an instruction count there is no telling.
+    expect(explain({ duration: [20, 0.01] })).not.toContain('longer')
+    expect(explain({ instructions: [30, 0.3] })).not.toContain('more instructions')
   })
 })

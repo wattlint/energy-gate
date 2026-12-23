@@ -1,16 +1,11 @@
 import * as core from '@actions/core'
 import * as github from '@actions/github'
+import * as exec from '@actions/exec'
+import * as path from 'path'
 import { installWattSampler } from './installer'
-import {
-  BaselineConfig,
-  loadBaseline,
-  MeasurementResult,
-  saveBaseline
-} from './baseline'
-import { compare, emissions, parseNumber } from './compare'
-import { atCommit, resolveCommit } from './git'
-import { runBuild, runWattSampler } from './runner'
-import { buildPRComment, MARKER } from './reporter'
+import { resolveCommit, withCheckout } from './git'
+import { buildPRComment, emissions, MARKER, parseNumber } from './reporter'
+import { compare, markdown, SamplerConfig, shell } from './sampler'
 
 export async function run(): Promise<void> {
   try {
@@ -21,99 +16,87 @@ export async function run(): Promise<void> {
 }
 
 async function gate(): Promise<void> {
-  const benchmarkCommand = core.getInput('benchmark-command', { required: true })
   const buildCommand = core.getInput('build-command')
-  const thresholdPct = parseNumber(
-    'threshold-pct',
-    core.getInput('threshold-pct') || '10'
-  )
+  const threshold = core.getInput('threshold-pct') || '10'
+  parseNumber('threshold-pct', threshold)
   const gridInput = core.getInput('grid-intensity')
   const gridIntensity = gridInput
     ? parseNumber('grid-intensity', gridInput)
     : null
-  const iterations = core.getInput('iterations') || '7'
-  const warmup = core.getInput('warmup') || '2'
-  const domains = core.getInput('domains') || 'pkg,gpu'
-  const pinCpu = (core.getInput('pin-cpu') || 'true') === 'true'
-  const githubToken = core.getInput('github-token')
   const failOnRegression =
     (core.getInput('fail-on-regression') || 'true') === 'true'
 
-  const binaryPath =
-    core.getInput('sampler-path') || (await installWattSampler())
-
-  const { payload, repo } = github.context
+  const { payload } = github.context
   const pullRequest = payload.pull_request
   const baseName: string =
     pullRequest?.base.ref ?? payload.repository?.default_branch ?? 'main'
   const baseSha = await resolveCommit(pullRequest?.base.sha ?? baseName)
 
-  const measure = async (): Promise<MeasurementResult> => {
-    await runBuild(buildCommand)
-    return runWattSampler({
-      binaryPath,
-      benchmarkCommand,
-      iterations,
-      warmup,
-      domains,
-      pinCpu
-    })
+  const config: SamplerConfig = {
+    binaryPath: core.getInput('sampler-path') || (await installWattSampler()),
+    benchmarkCommand: core.getInput('benchmark-command', { required: true }),
+    baselineDir: path.join(
+      process.env.RUNNER_TEMP ?? '/tmp',
+      `energy-gate-baseline-${process.pid}`
+    ),
+    currentDir: process.cwd(),
+    iterations: core.getInput('iterations') || '7',
+    warmup: core.getInput('warmup') || '2',
+    pause: core.getInput('pause') || '0',
+    domains: core.getInput('domains'),
+    pinCpu: (core.getInput('pin-cpu') || 'true') === 'true',
+    threshold,
+    metric: core.getInput('metric')
   }
 
-  const baselineConfig: BaselineConfig = {
-    repoFullName: `${repo.owner}/${repo.repo}`,
-    baseSha,
-    benchmarkCommand,
-    buildCommand,
-    iterations,
-    warmup,
-    domains,
-    pinCpu
-  }
-  let baseline = await loadBaseline(baselineConfig)
-  if (!baseline) {
-    core.info(`Measuring the baseline at ${baseName} (${baseSha})`)
-    baseline = await atCommit(baseSha, measure)
-    await saveBaseline(baseline, baselineConfig)
-  }
+  const result = await withCheckout(baseSha, config.baselineDir, async () => {
+    if (buildCommand) {
+      const [bash, ...args] = shell(buildCommand)
+      for (const cwd of [config.baselineDir, config.currentDir]) {
+        await exec.exec(bash, args, {
+          cwd,
+          env: { ...process.env, GITHUB_WORKSPACE: cwd } as Record<string, string>
+        })
+      }
+    }
+    core.info(`Measuring ${baseName} (${baseSha}) and the current commit in turns`)
+    return compare(config)
+  })
+  const { diff } = result
 
-  core.info('Measuring the current commit')
-  const current = await measure()
-
-  const deltaPct = compare(baseline, current)
-  const regressionDetected = deltaPct > thresholdPct
-
+  const body = buildPRComment(
+    await markdown(result, config),
+    result,
+    baseName,
+    gridIntensity
+  )
+  await core.summary.addRaw(body).write()
   if (pullRequest) {
-    const body = buildPRComment(baseline, current, {
-      baseName,
-      thresholdPct,
-      deltaPct,
-      gridIntensity
-    })
-    await commentOnPR(githubToken, pullRequest.number, body)
+    await commentOnPR(core.getInput('github-token'), pullRequest.number, body)
   }
 
-  core.setOutput('energy-delta-pct', deltaPct.toFixed(2))
-  core.setOutput('regression-detected', regressionDetected.toString())
-  core.setOutput(
-    'baseline-joules',
-    baseline.summary.median_total_joules.toFixed(2)
-  )
-  core.setOutput(
-    'current-joules',
-    current.summary.median_total_joules.toFixed(2)
-  )
-  if (gridIntensity !== null) {
-    for (const [name, result] of [['baseline', baseline], ['current', current]] as const) {
-      const grams = emissions(result.summary.median_total_joules, gridIntensity)
-      core.setOutput(`${name}-gco2eq`, grams.toFixed(9))
+  const deltaPct = diff.delta_pct ?? 0
+  core.setOutput('metric', diff.metric)
+  core.setOutput('delta-pct', deltaPct.toFixed(2))
+  core.setOutput('verdict', diff.verdict)
+  core.setOutput('regression-detected', diff.regression.toString())
+  for (const name of ['baseline', 'current'] as const) {
+    const joules = diff[`${name}_joules`]
+    if (joules === null) continue
+    core.setOutput(`${name}-joules`, joules.toPrecision(6))
+    if (gridIntensity !== null) {
+      core.setOutput(`${name}-gco2eq`, emissions(joules, gridIntensity).toFixed(9))
     }
   }
+  const energyDelta = diff.metrics.energy?.delta_pct
+  if (energyDelta != null) core.setOutput('energy-delta-pct', energyDelta.toFixed(2))
 
-  if (regressionDetected) {
-    const message = `Energy use rose by ${deltaPct.toFixed(1)}% compared to ${baseName} (threshold: ${thresholdPct}%)`
-    if (failOnRegression) core.setFailed(message)
-    else core.warning(message)
+  const change = `${diff.metric} rose by ${deltaPct.toFixed(1)}% compared to ${baseName} (threshold: ${threshold}%)`
+  if (diff.regression) {
+    if (failOnRegression) core.setFailed(change)
+    else core.warning(change)
+  } else if (diff.verdict === 'inconclusive') {
+    core.warning(`${change}, but the runs differ too much to be sure. Use more iterations.`)
   }
 }
 

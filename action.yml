@@ -1,55 +1,67 @@
 name: 'WattLint Energy Gate'
-description: 'Measure the energy a benchmark uses on a pull request and fail if it went up'
+description: 'Measure the energy and resources a benchmark uses on a pull request and fail if they went up'
 branding:
   icon: 'zap'
   color: 'yellow'
 inputs:
   benchmark-command:
-    description: 'Command to run your benchmark. Must be deterministic.'
+    description: 'Command to run your benchmark. Must be deterministic. Runs in the root of a checkout of each version.'
     required: true
   build-command:
-    description: 'Command that builds the benchmark. Runs, unmeasured, for the baseline commit and for the PR.'
+    description: 'Command that builds the benchmark. Runs, unmeasured, in the checkout of the base commit and in that of the PR.'
     required: false
   threshold-pct:
-    description: 'Fail PR if energy increases by more than this % vs baseline'
+    description: 'Fail if the metric rises by more than this % and noise does not explain it'
     default: '10'
+  metric:
+    description: 'Metric that decides, for example energy, cpu_time or instructions. Default: energy, or cpu_time if energy is not measured.'
+    required: false
   iterations:
-    description: 'Measurement iterations (minimum 5 for statistical validity)'
+    description: 'Measured runs of each version (at least 4, otherwise noise cannot be ruled out)'
     default: '7'
   warmup:
-    description: 'Unmeasured runs before the measurement iterations'
+    description: 'Unmeasured runs before that'
     default: '2'
+  pause:
+    description: 'Seconds to wait before each run, so that the CPU cools down'
+    default: '0'
   domains:
-    description: 'Domains to measure: pkg, pp0, dram, psys, gpu (comma-separated)'
-    default: 'pkg,gpu'
+    description: 'Energy to measure: pkg, pp0, dram, psys, gpu (comma-separated), process (macOS), or none. Default: pkg,gpu on Linux, process on macOS.'
+    required: false
   pin-cpu:
-    description: 'Pin the benchmark to one CPU for less noise. Set to false for multi-threaded benchmarks.'
+    description: 'Pin the benchmark to one CPU for less noise (Linux). Set to false for multi-threaded benchmarks.'
     default: 'true'
   grid-intensity:
     description: 'Carbon intensity of the electricity in gCO2eq/kWh. If set, the comment and the outputs include emissions.'
     required: false
   sampler-path:
-    description: 'Path of a watt-sampler binary on the runner. Downloads the released one if not set.'
+    description: 'Path of a watt-sampler binary (0.2.0 or later) on the runner. Downloads the released one if not set.'
     required: false
   github-token:
     description: 'Token used to comment on the PR. Needs the pull-requests: write permission.'
     default: ${{ github.token }}
   fail-on-regression:
-    description: 'Block PR merge on energy regression (default: true)'
+    description: 'Set to false to only warn about a regression'
     default: 'true'
 outputs:
-  energy-delta-pct:
-    description: 'Signed percentage change vs baseline (negative = improvement)'
+  metric:
+    description: 'The metric that decided'
+  delta-pct:
+    description: 'Its change vs the base commit in percent (negative = improvement)'
+  verdict:
+    description: 'regression, inconclusive (above the threshold but within noise), within_threshold or improvement'
   regression-detected:
-    description: '"true" if energy regressed beyond threshold'
+    description: '"true" if the verdict is regression'
+  energy-delta-pct:
+    description: 'Change of the energy in percent (only if energy was measured)'
   baseline-joules:
-    description: 'Baseline median total joules'
+    description: 'Median energy of the base commit (only if energy was measured)'
   current-joules:
-    description: 'Current median total joules'
+    description: 'Median energy of the PR (only if energy was measured)'
   baseline-gco2eq:
-    description: 'Emissions of the baseline in gCO2eq (only with grid-intensity)'
+    description: 'Emissions of the base commit in gCO2eq (only with grid-intensity and energy)'
   current-gco2eq:
-    description: 'Emissions of this run in gCO2eq (only with grid-intensity)'
+    description: 'Emissions of the PR in gCO2eq (only with grid-intensity and energy)'
 runs:
   using: 'node24'
   main: 'dist/index.js'

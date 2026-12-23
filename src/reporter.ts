@@ -1,154 +1,95 @@
-import { MeasurementResult } from './baseline'
-import { emissions, median, percentChange } from './compare'
+import { Comparison, Measurement } from './sampler'
 
 export const MARKER = '<!-- wattlint-report -->'
 
-export interface ReporterConfig {
-  baseName: string
-  thresholdPct: number
-  deltaPct: number
-  /** gCO2eq/kWh, or null to leave emissions out. */
-  gridIntensity: number | null
+/** Emissions of the electricity in gCO2eq, for a grid intensity in gCO2eq/kWh. */
+export function emissions(joules: number, gridIntensity: number): number {
+  return (joules / 3_600_000) * gridIntensity
 }
 
-type Measurement = MeasurementResult['measurements'][number]
-
-export function buildPRComment(
-  baseline: MeasurementResult,
-  current: MeasurementResult,
-  config: ReporterConfig
-): string {
-  const { deltaPct, thresholdPct } = config
-  const rows: string[] = []
-  const addRow = (
-    name: string,
-    unit: string,
-    digits: number,
-    value: (m: Measurement) => number | null
-  ): number | null => {
-    const before = medianOf(baseline, value)
-    const after = medianOf(current, value)
-    if (!before || after === null) return null
-    const delta = percentChange(before, after)
-    rows.push(
-      `| ${name} | ${before.toFixed(digits)} ${unit} | ${after.toFixed(digits)} ${unit} | ${formatDelta(delta, thresholdPct)} |`
-    )
-    return delta
+/** Parse an input that must be a number of 0 or more. */
+export function parseNumber(name: string, input: string): number {
+  const value = Number(input)
+  if (input.trim() === '' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} must be a number of 0 or more, got "${input}"`)
   }
+  return value
+}
 
-  const deltaPkg = addRow('CPU package', 'J', 1, (m) => m.energy.pkg_joules)
-  const deltaDram = addRow('DRAM', 'J', 1, (m) => m.energy.dram_joules)
-  const deltaGpu = addRow('GPU', 'J', 1, (m) => m.energy.gpu_joules)
-  rows.push(
-    `| **Total** | **${baseline.summary.median_total_joules.toFixed(1)} J** | **${current.summary.median_total_joules.toFixed(1)} J** | **${formatDelta(deltaPct, thresholdPct)}** |`
-  )
-  addRow('Average CPU power', 'W', 1, (m) => m.power.pkg_avg_watts)
-  const deltaDuration = addRow('Duration', 's', 2, (m) => m.duration_s) ?? 0
+/** Complete the table of `watt-sampler` with what only the Action knows. */
+export function buildPRComment(
+  table: string,
+  result: Comparison,
+  baseName: string,
+  /** gCO2eq/kWh, or null to leave emissions out. */
+  gridIntensity: number | null
+): string {
+  const { baseline, current, diff } = result
+  let body = table
 
-  const status =
-    deltaPct > thresholdPct
-      ? '🔴 REGRESSION DETECTED'
-      : deltaPct < -2
-        ? '🟢 IMPROVEMENT'
-        : '✅ WITHIN THRESHOLD'
-
-  let body = `${MARKER}
-## ⚡ WattLint Energy Report
-
-| Median | Baseline (${config.baseName}) | This PR | Δ |
-|--------|------|---------|---|
-${rows.join('\n')}
-
-**Threshold:** ${thresholdPct}% · **Status:** ${status}
-`
-
-  const { gridIntensity } = config
-  if (gridIntensity !== null) {
-    const [before, after] = [baseline, current].map((r) =>
-      (emissions(r.summary.median_total_joules, gridIntensity) * 1000).toFixed(3)
+  if (gridIntensity !== null && diff.baseline_joules !== null && diff.current_joules !== null) {
+    const [before, after] = [diff.baseline_joules, diff.current_joules].map((j) =>
+      (emissions(j, gridIntensity) * 1000).toFixed(3)
     )
     body += `\n**Emissions of the measured electricity:** ${before} mg → ${after} mg CO2eq per run at ${gridIntensity} gCO2eq/kWh\n`
   }
 
-  if (!baseline.summary.valid || !current.summary.valid) {
-    body += `\n> ⚠️ This result is not reliable: noise was ${baseline.summary.noise_pct.toFixed(1)}% for the baseline and ${current.summary.noise_pct.toFixed(1)}% for this PR (limit: 15%).\n`
+  const explanation = diff.regression ? explain(result) : null
+  if (explanation) body += `\n> ${explanation}\n`
+
+  const warnings = new Set([...baseline.summary.warnings, ...current.summary.warnings])
+  if (warnings.size > 0) {
+    const list = [...warnings].map((w) => `- ${w}`).join('\n')
+    body += `\n<details>\n<summary>⚠️ ${warnings.size} warning${warnings.size > 1 ? 's' : ''}</summary>\n\n${list}\n</details>\n`
   }
 
-  const advisory = generateAdvisory(deltaPkg, deltaDram, deltaGpu, deltaDuration)
-  if (advisory) {
-    body += `\n> 💡 ${advisory}\n`
+  const measuresEnergy = diff.baseline_joules !== null
+  const value = (m: Measurement['measurements'][number] | undefined): string => {
+    if (!m) return 'n/a'
+    return measuresEnergy
+      ? `${m.energy.total_joules?.toFixed(3)} J`
+      : `${(m.resources.user_s + m.resources.system_s).toFixed(3)} s`
   }
-
-  body += `
+  const rows = current.measurements.map(
+    (m, i) => `| ${i + 1} | ${value(baseline.measurements[i])} | ${value(m)} |`
+  )
+  const { host, benchmark } = current
+  return `${body}
 <details>
-<summary>All ${current.benchmark.iterations_requested} iterations</summary>
+<summary>All ${benchmark.iterations_requested} runs (${measuresEnergy ? 'energy' : 'CPU time'})</summary>
 
-| Iter | Baseline (J) | Current (J) |
-|------|-------------|-------------|
-`
-
-  for (let i = 0; i < Math.max(baseline.measurements.length, current.measurements.length); i++) {
-    const bJ = baseline.measurements[i]?.energy.total_joules.toFixed(1) ?? 'N/A'
-    const cJ = current.measurements[i]?.energy.total_joules.toFixed(1) ?? 'N/A'
-    body += `| ${i + 1} | ${bJ} | ${cJ} |\n`
-  }
-
-  body += `</details>
+| Run | ${baseName} | This PR |
+|---|---|---|
+${rows.join('\n')}
+</details>
 
 <details>
 <summary>Environment</summary>
 
-CPU: ${current.host.cpu_model} · TDP: ${current.host.cpu_tdp_watts ?? 'N/A'} W · GPU: ${current.host.gpu.map((g) => g.name).join(', ') || 'None'} · Counters: ${current.host.rapl_method} · Iterations: ${current.benchmark.iterations_requested} (warmup: ${current.benchmark.warmup_iters}) · Noise: ${current.summary.noise_pct.toFixed(1)}%
-</details>`
-
-  return body
+CPU: ${host.cpu_model} · GPU: ${host.gpu.map((g) => g.name).join(', ') || 'none'} · Energy domains: ${benchmark.domains_measured.join(', ') || 'none'} · Warmup runs: ${benchmark.warmup_iters} · Noise: ${baseline.summary.noise_pct.toFixed(1)}% and ${current.summary.noise_pct.toFixed(1)}%
+</details>
+`
 }
 
-function medianOf(
-  result: MeasurementResult,
-  value: (m: Measurement) => number | null
-): number | null {
-  return median(
-    result.measurements.map(value).filter((v): v is number => v !== null)
-  )
-}
-
-function formatDelta(delta: number, thresholdPct: number): string {
-  const sign = delta >= 0 ? '+' : ''
-  const emoji = delta > thresholdPct ? '🔴' : delta < -2 ? '🟢' : '✅'
-  return `${emoji} ${sign}${delta.toFixed(1)}%`
-}
-
-function generateAdvisory(
-  deltaPkg: number | null,
-  deltaDram: number | null,
-  deltaGpu: number | null,
-  deltaDuration: number
-): string | null {
-  if (
-    deltaPkg !== null &&
-    deltaPkg > 15 &&
-    (deltaGpu === null || Math.abs(deltaGpu) < 5) &&
-    Math.abs(deltaDuration) < 3
-  ) {
-    return 'CPU energy rose significantly without proportional runtime increase. Likely causes: cache misses, branch mispredictions, or vectorisation regression. Try: `perf stat -e cache-misses,branch-misses ./benchmark`'
+/** Say which part of the resource use a regression comes with. */
+function explain({ diff }: Comparison): string | null {
+  const rise = (metric: string): number | null => {
+    const change = diff.metrics[metric]
+    if (!change || change.delta_pct === null) return null
+    const isNoise = change.p_value !== null && change.p_value >= 0.05
+    return isNoise ? 0 : change.delta_pct
   }
-
-  if (deltaDram !== null && deltaDram > 15 && (deltaPkg === null || Math.abs(deltaPkg) < 5)) {
-    return 'Memory bandwidth increased significantly. Likely causes: more allocations, worse cache locality, or data layout change. Try: `valgrind --tool=massif` or `heaptrack`.'
+  const instructions = rise('instructions')
+  const cores = rise('busy_cores') ?? 0
+  const duration = rise('duration') ?? 0
+  if (instructions !== null && instructions > 5) {
+    return `The benchmark executes ${instructions.toFixed(0)}% more instructions, so it does more work than before.`
   }
-
-  if (deltaGpu !== null && deltaGpu > 10 && (deltaPkg === null || Math.abs(deltaPkg) < 5)) {
-    return 'GPU workload increased. Check for: changed batch sizes, reduced kernel fusion, or extra data copies.'
+  if (cores > 5) {
+    return `The benchmark keeps ${cores.toFixed(0)}% more CPU cores busy than before.`
   }
-
-  if (
-    deltaPkg !== null &&
-    deltaPkg > 10 &&
-    Math.abs(deltaPkg - deltaDuration) < 5
-  ) {
-    return 'Energy rose in line with run time, so the code got slower rather than less power-efficient.'
+  if (instructions !== null && duration > 5) {
+    return `The benchmark takes ${duration.toFixed(0)}% longer without executing more instructions. It may be waiting for memory, the disk or a lock.`
   }
-
   return null
 }
